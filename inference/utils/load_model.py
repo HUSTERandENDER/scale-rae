@@ -26,7 +26,8 @@ def load_scale_rae_model(
     model_path: str = "nyu-visionx/Scale-RAE-Qwen1.5B_DiT2.4B",
     model_base: str = None,
     device: str = "cuda",
-    dtype: torch.dtype = torch.float16
+    dtype: torch.dtype = torch.float16,
+    skip_vision_tower_load: bool = False,
 ):
     """
     Load the Scale-RAE model
@@ -62,6 +63,7 @@ def load_scale_rae_model(
         device=device,
         device_map={"": device},  # Force single device (no multi-GPU)
         torch_dtype=dtype,
+        skip_vision_tower_load=skip_vision_tower_load,
     )
     
     print(f"Model loaded successfully with context length: {context_len}")

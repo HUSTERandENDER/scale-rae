@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scale-RAE Loop-LoRA 简洁实验规划</title>
+  <style>
+    :root {
+      --bg: #f6f7f9;
+      --card: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --line: #e5e7eb;
+      --accent: #2563eb;
+      --soft: #eff6ff;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                   "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+
+    .container {
+      width: min(960px, calc(100% - 32px));
+      margin: 40px auto;
+    }
+
+    header {
+      margin-bottom: 24px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 30px;
+    }
+
+    .subtitle {
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 24px;
+      margin-bottom: 18px;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.04);
+    }
+
+    h2 {
+      margin-top: 0;
+      font-size: 20px;
+      border-left: 4px solid var(--accent);
+      padding-left: 10px;
+    }
+
+    h3 {
+      font-size: 16px;
+      margin-bottom: 8px;
+    }
+
+    p { margin: 8px 0; }
+
+    ul {
+      margin: 8px 0 0 20px;
+      padding: 0;
+    }
+
+    code {
+      background: #f3f4f6;
+      padding: 2px 6px;
+      border-radius: 5px;
+    }
+
+    .flow {
+      background: var(--soft);
+      border: 1px solid #bfdbfe;
+      border-radius: 10px;
+      padding: 16px;
+      text-align: center;
+      font-weight: 600;
+      margin-top: 12px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+      font-size: 14px;
+    }
+
+    th, td {
+      border: 1px solid var(--line);
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      background: #f9fafb;
+    }
+
+    .highlight {
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+
+    footer {
+      color: var(--muted);
+      text-align: center;
+      font-size: 13px;
+      margin: 24px 0;
+    }
+
+    @media (max-width: 640px) {
+      .container { margin: 20px auto; }
+      .card { padding: 18px; overflow-x: auto; }
+      h1 { font-size: 24px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>Scale-RAE Loop-LoRA 预训练初始化验证规划</h1>
+      <p class="subtitle">
+        目标：验证从同一个预训练 Scale-RAE checkpoint 出发，将 DiT 中间层改为 loop 结构并仅训练 LoRA 后，
+        是否能够获得优于原始预训练模型的生成质量，同时保持训练和推理稳定。
+      </p>
+    </header>
+
+    <section class="card">
+      <h2>1. 基础模型</h2>
+      <p><strong>模型：</strong>Scale-RAE Qwen1.5B + DiT-2.4B</p>
+      <p><strong>结构改造：</strong>选择 DiT 前中部第 8–11 层作为共享 loop 模块</p>
+      <div class="flow">
+        DiT 0–7 层 → [DiT 8–11 层] × K → DiT 12–31 层
+      </div>
+      <ul>
+        <li>冻结 RAE encoder、RAE decoder、Qwen 和 DiT 原始参数。</li>
+        <li>仅在第 8–11 层的 Attention 与 MLP 中训练 LoRA。</li>
+        <li>LoRA 初始设置：rank = 8，alpha = 16，dropout = 0.05。</li>
+        <li>所有 Loop-LoRA 实验均从同一个预训练 checkpoint 初始化，不使用 K=1 → K=2 → K=4 的逐步继承初始化。</li>
+      </ul>
+    </section>
+
+    <section class="card">
+      <h2>2. LoRA 注入位置</h2>
+      <p>
+        第一轮采用保守策略，只在共享 loop 模块内部最直接的内容变换层上加 LoRA，
+        先验证 Loop-LoRA 是否能稳定超过原始预训练模型。
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>模块</th>
+            <th>是否加 LoRA</th>
+            <th>原因</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>DiT 第 8–11 层 Attention Linear</td>
+            <td>是</td>
+            <td>优先适配注意力中的内容混合与 token 交互，是最直接的结构改造位置。</td>
+          </tr>
+          <tr>
+            <td>DiT 第 8–11 层 MLP Linear</td>
+            <td>是</td>
+            <td>适配每个 token 的非线性特征变换，和 Attention 一起构成第一轮最小可训练集合。</td>
+          </tr>
+          <tr>
+            <td>DiT 第 8–11 层 AdaLN / modulation Linear</td>
+            <td>暂不加</td>
+            <td>该层控制 shift、scale、gate 等全局调制，能力更强但更容易放大 loop 后的 hidden norm，留作第二阶段消融。</td>
+          </tr>
+          <tr>
+            <td>Residual add / residual gate</td>
+            <td>暂不加</td>
+            <td>标准 residual add 本身没有权重，不能直接套 LoRA；若需要稳定 loop，可后续单独加入可训练 residual gate 或 LayerScale。</td>
+          </tr>
+          <tr>
+            <td>Qwen / RAE encoder / RAE decoder</td>
+            <td>不加</td>
+            <td>保持文本模型和 RAE 表征空间不变，避免第一轮验证引入额外变量。</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>3. 数据集选取</h2>
+      <h3>训练数据</h3>
+      <p>
+        使用与 Scale-RAE Stage 1 一致的大规模数据混合，包括
+        <strong>BLIP-3o Web Images、FLUX synthetic data 和 Cambrian-7M</strong>。
+      </p>
+      <ul>
+        <li>优先复用 Stage 1 的数据比例、图像预处理和文本格式。</li>
+        <li>资源有限时可按原始比例抽取较小子集进行初步实验。</li>
+        <li>模型质量统一在独立公开 benchmark 上评价，避免使用训练数据评价生成效果。</li>
+      </ul>
+
+      <h3>评价数据</h3>
+      <ul>
+        <li>GenEval：评价物体数量、颜色、位置和组合关系。</li>
+        <li>DPG-Bench：评价复杂 prompt 遵循能力。</li>
+              </ul>
+    </section>
+
+    <section class="card">
+      <h2>4. 实验设计</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>实验</th>
+            <th>结构</th>
+            <th>训练参数</th>
+            <th>初始化</th>
+            <th>目的</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>A0</td>
+            <td>原始 Scale-RAE</td>
+            <td>不训练</td>
+            <td>预训练 checkpoint</td>
+            <td>原始预训练模型主基线</td>
+          </tr>
+          <tr>
+            <td>B2</td>
+            <td>Loop K=2</td>
+            <td>共享 LoRA</td>
+            <td>预训练 checkpoint</td>
+            <td>验证两次 loop 经过 LoRA 适配后是否超过 A0</td>
+          </tr>
+          <tr>
+            <td>B4</td>
+            <td>Loop K=4</td>
+            <td>共享 LoRA</td>
+            <td>预训练 checkpoint</td>
+            <td>验证更多 loop compute 是否能转化为更好生成质量</td>
+          </tr>
+          <tr>
+            <td>B8</td>
+            <td>Loop K=8</td>
+            <td>共享 LoRA</td>
+            <td>预训练 checkpoint</td>
+            <td>在 B2 / B4 有收益后再运行，用于观察饱和或退化</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <p><strong>初始化方式：</strong></p>
+      <div class="flow">
+        同一个预训练 checkpoint → 分别独立初始化 B2 / B4 / B8 → 各自只训练 LoRA
+      </div>
+      <p>
+        核心比较为 <code>B2/B4/B8 vs A0</code>，
+        结论聚焦于 Loop-LoRA 微调方案整体是否能够超过原始预训练模型。
+      </p>
+    </section>
+
+    <section class="card">
+      <h2>5. 最小验证版本</h2>
+      <p>
+        第一轮只做最低成本验证，只运行 A0 和 B2。
+        目标是判断 Loop-LoRA 是否值得继续投入大规模训练。
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>阶段</th>
+            <th>实验</th>
+            <th>配置</th>
+            <th>判定问题</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Step 1</td>
+            <td>A0</td>
+            <td>预训练模型，不训练</td>
+            <td>建立固定 prompt、固定 seed、固定采样设置下的主基线</td>
+          </tr>
+          <tr>
+            <td>Step 2</td>
+            <td>B2</td>
+            <td>Loop K=2 + LoRA，500–2k steps，从预训练 checkpoint 初始化</td>
+            <td>判断 Loop-LoRA 微调方案在相同评估设置下是否超过 A0</td>
+          </tr>
+        </tbody>
+      </table>
+      <div class="highlight">
+        <p>
+          最小有效结论：若 <strong>B2</strong> 在小规模独立评估集上稳定优于
+          <strong>A0</strong>，同时没有 hidden norm 爆炸或明显训练不稳定，
+          则 Loop-LoRA 值得进入更大规模实验。
+        </p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>6. 训练设置</h2>
+      <table>
+        <tbody>
+          <tr><th>优化器</th><td>AdamW</td></tr>
+          <tr><th>学习率</th><td>1e-4；不稳定时降至 5e-5</td></tr>
+          <tr><th>精度</th><td>BF16</td></tr>
+          <tr><th>最小验证步数</th><td>500–2k steps</td></tr>
+          <tr><th>正式实验步数</th><td>5k–10k steps</td></tr>
+          <tr><th>梯度裁剪</th><td>1.0</td></tr>
+          <tr><th>损失函数</th><td>沿用 Scale-RAE Stage 1 的 diffusion / flow-matching loss</td></tr>
+          <tr><th>控制变量</th><td>固定训练数据、训练步数、随机种子、采样步数、CFG、分辨率、prompts 和 decoder</td></tr>
+          <tr><th>额外监控</th><td>记录每 step 时间、吞吐量、显存、latent norm、hidden norm、NaN / Inf 和 loss spike</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>7. 模型评价指标</h2>
+      <table>
+        <thead>
+          <tr>
+            <th>指标</th>
+            <th>作用</th>
+            <th>期望趋势</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>GenEval</td>
+            <td>评价文本条件和组合关系是否正确</td>
+            <td>越高越好</td>
+          </tr>
+          <tr>
+            <td>DPG-Bench</td>
+            <td>评价复杂 prompt 遵循能力</td>
+            <td>越高越好</td>
+          </tr>
+          <tr>
+            <td>Training Loss</td>
+            <td>监控训练收敛情况，不作为最终生成质量结论</td>
+            <td>应稳定下降</td>
+          </tr>
+          <tr>
+            <td>推理时间</td>
+            <td>评价增加 loop 带来的计算成本</td>
+            <td>需与质量提升共同分析</td>
+          </tr>
+          <tr>
+            <td>峰值显存</td>
+            <td>评价实验的资源需求</td>
+            <td>越低越好</td>
+          </tr>
+          <tr>
+            <td>Hidden Norm</td>
+            <td>监控 loop 后隐藏状态是否爆炸</td>
+            <td>应保持稳定</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>8. 成功标准</h2>
+      <div class="highlight">
+        <p>
+          当 <strong>B2、B4 或 B8</strong> 中至少一个设置的 GenEval 或 DPG-Bench 明显优于
+          原始预训练模型 <strong>A0</strong>，
+          同时训练和推理保持稳定，可认为 Loop-LoRA 初步有效。
+        </p>
+      </div>
+      <p>判断重点：</p>
+      <div class="flow">
+        Loop-LoRA 的质量收益需要超过 A0，并且收益足以解释额外 loop 推理成本
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>9. 最小实验结论</h2>
+      <p>
+        第一轮不再验证逐步增加 loop 的继承训练路线，而是验证独立初始化路线：
+        在相同预训练模型、相同数据和相同推理设置下，
+        Loop-LoRA 微调方案是否能够比原始预训练 Scale-RAE 产生更好的生成质量。
+      </p>
+    </section>
+
+    <footer>
+      Scale-RAE Loop-LoRA Experimental Plan
+    </footer>
+  </main>
+</body>
+</html>

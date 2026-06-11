@@ -30,8 +30,13 @@ from scale_rae.constants import (
 )
 from scale_rae.conversation import conv_templates
 from scale_rae.mm_utils import tokenizer_image_token
+from scale_rae.model.loop_lora import configure_loop_lora, load_loop_lora
 from scale_rae.model.multimodal_decoder import MultimodalDecoder
-from utils.load_model import load_scale_rae_model
+
+try:
+    from .utils.load_model import load_scale_rae_model
+except ImportError:
+    from utils.load_model import load_scale_rae_model
 
 
 # Default Hugging Face repository for decoder
@@ -72,6 +77,58 @@ def write_manifest(manifest_path: str, manifest: Dict) -> None:
 def load_model(model_path: str):
     tokenizer, model, image_processor, context_len = load_scale_rae_model(model_path)
     return tokenizer, model, image_processor, context_len
+
+
+def apply_loop_lora_args(model, args: argparse.Namespace) -> Optional[Dict[str, Any]]:
+    loop_lora_path = getattr(args, "loop_lora_path", None)
+    loop_k = getattr(args, "loop_k", None)
+    override_loop_k = loop_k if loop_lora_path and loop_k is not None else None
+
+    if loop_lora_path:
+        cfg = load_loop_lora(
+            model,
+            loop_lora_path,
+            map_location="cpu",
+            strict=True,
+            override_loop_k=override_loop_k,
+        )
+        model.eval()
+        return {
+            "checkpoint": os.path.abspath(loop_lora_path),
+            "loop_start": cfg.loop_start,
+            "loop_end": cfg.loop_end,
+            "loop_k": cfg.loop_k,
+            "r": cfg.r,
+            "alpha": cfg.alpha,
+            "dropout": cfg.dropout,
+        }
+
+    if loop_k is not None and int(loop_k) > 1:
+        wrapped = configure_loop_lora(
+            model,
+            loop_start=int(getattr(args, "loop_start", 8)),
+            loop_end=int(getattr(args, "loop_end", 11)),
+            loop_k=int(loop_k),
+            r=int(getattr(args, "lora_r", 8)),
+            alpha=int(getattr(args, "lora_alpha", 16)),
+            dropout=float(getattr(args, "lora_dropout", 0.05)),
+            target_attention=True,
+            target_mlp=True,
+            freeze_non_lora=False,
+        )
+        model.eval()
+        return {
+            "checkpoint": None,
+            "loop_start": int(getattr(args, "loop_start", 8)),
+            "loop_end": int(getattr(args, "loop_end", 11)),
+            "loop_k": int(loop_k),
+            "r": int(getattr(args, "lora_r", 8)),
+            "alpha": int(getattr(args, "lora_alpha", 16)),
+            "dropout": float(getattr(args, "lora_dropout", 0.05)),
+            "wrapped_modules": wrapped,
+        }
+
+    return None
 
 
 def prepare_special_token_ids(tokenizer) -> Tuple[int, int, int]:
@@ -281,6 +338,7 @@ def cmd_t2i(args: argparse.Namespace) -> None:
     ensure_output_dir(args.output_dir)
 
     tokenizer, model, image_processor, context_len = load_model(args.model_path)
+    loop_lora_info = apply_loop_lora_args(model, args)
     start_id, end_id, eos_id = prepare_special_token_ids(tokenizer)
 
     prompt_text = args.prompt.replace(IMAGE_PLACEHOLDER, "")
@@ -320,6 +378,8 @@ def cmd_t2i(args: argparse.Namespace) -> None:
         latent_path=latent_path,
         output_text=output_text,
     )
+    if loop_lora_info:
+        manifest["loop_lora"] = loop_lora_info
 
     post_qa_prompt = ""
     if args.post_qa_template_path:
@@ -391,6 +451,7 @@ def cmd_latent(args: argparse.Namespace) -> None:
     ensure_output_dir(args.output_dir)
 
     tokenizer, model, image_processor, context_len = load_model(args.model_path)
+    loop_lora_info = apply_loop_lora_args(model, args)
     start_id, end_id, eos_id = prepare_special_token_ids(tokenizer)
     try:
         image_embeds = torch.load(args.latent, map_location="cpu")
@@ -411,6 +472,8 @@ def cmd_latent(args: argparse.Namespace) -> None:
                 skip_decoder=True,
                 output_images=[],
             )
+            if loop_lora_info:
+                manifest["loop_lora"] = loop_lora_info
             manifest_path = os.path.abspath(os.path.join(args.output_dir, f"{sample_id}_manifest.json"))
             write_manifest(manifest_path, manifest)
             # Final summary prints
@@ -427,6 +490,8 @@ def cmd_latent(args: argparse.Namespace) -> None:
             skip_decoder=False,
             output_images=image_paths,
         )
+        if loop_lora_info:
+            manifest["loop_lora"] = loop_lora_info
         manifest_path = os.path.abspath(os.path.join(args.output_dir, f"{sample_id}_manifest.json"))
         write_manifest(manifest_path, manifest)
         # Final summary prints
@@ -460,6 +525,8 @@ def cmd_latent(args: argparse.Namespace) -> None:
             guidance_level=args.guidance_level,
             output_text=output_text,
         )
+        if loop_lora_info:
+            manifest["loop_lora"] = loop_lora_info
         manifest_path = os.path.abspath(os.path.join(args.output_dir, f"{sample_id}_manifest.json"))
         write_manifest(manifest_path, manifest)
         # Final summary prints
@@ -476,6 +543,7 @@ def cmd_img(args: argparse.Namespace) -> None:
     ensure_output_dir(args.output_dir)
 
     tokenizer, model, image_processor, context_len = load_model(args.model_path)
+    loop_lora_info = apply_loop_lora_args(model, args)
     start_id, end_id, eos_id = prepare_special_token_ids(tokenizer)
 
     image = load_image_rgb(args.image)
@@ -517,6 +585,8 @@ def cmd_img(args: argparse.Namespace) -> None:
         latent_path=latent_path,
         output_text=output_text,
     )
+    if loop_lora_info:
+        manifest["loop_lora"] = loop_lora_info
     manifest_path = os.path.abspath(os.path.join(args.output_dir, f"{sample_id}_manifest.json"))
     write_manifest(manifest_path, manifest)
     # Final summary prints
@@ -532,6 +602,15 @@ def cmd_img(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Scale-RAE inference CLI (t2i, latent, img)")
     sp = p.add_subparsers(dest="cmd", required=True)
+
+    def add_loop_lora_args(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--loop-lora-path", default=None, help="Optional Loop-LoRA checkpoint from GPU fine-tuning.")
+        parser.add_argument("--loop-start", type=int, default=8, help="First DiT block in the loop region.")
+        parser.add_argument("--loop-end", type=int, default=11, help="Last DiT block in the loop region.")
+        parser.add_argument("--loop-k", type=int, default=None, help="Override loop repetition count. Default uses checkpoint config.")
+        parser.add_argument("--lora-r", type=int, default=8, help="LoRA rank when enabling an untrained loop without --loop-lora-path.")
+        parser.add_argument("--lora-alpha", type=int, default=16, help="LoRA alpha when enabling an untrained loop without --loop-lora-path.")
+        parser.add_argument("--lora-dropout", type=float, default=0.05, help="LoRA dropout when enabling an untrained loop without --loop-lora-path.")
 
     # t2i
     p_t2i = sp.add_parser("t2i", help="Text-to-image generation")
@@ -549,6 +628,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_t2i.add_argument("--post-qa-prompt", default=None)
     p_t2i.add_argument("--post-qa-mode", choices=["latent", "image"], default="latent")
     p_t2i.add_argument("--post-qa-max-new-tokens", type=int, default=64)
+    add_loop_lora_args(p_t2i)
 
     # latent
     p_lat = sp.add_parser("latent", help="Operate on saved latents (decode, qa, continue)")
@@ -562,6 +642,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_lat.add_argument("--max-new-tokens-qa", type=int, default=64)
     p_lat.add_argument("--decoder-repo", default=DEFAULT_DECODER_REPO, help=f"Decoder HF repo (default: {DEFAULT_DECODER_REPO})")
     p_lat.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility (default: 42)")
+    add_loop_lora_args(p_lat)
 
     # img
     p_img = sp.add_parser("img", help="Use an input image with a prompt")
@@ -575,6 +656,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_img.add_argument("--max-new-tokens", type=int, default=512)
     p_img.add_argument("--decoder-repo", default=DEFAULT_DECODER_REPO, help=f"Decoder HF repo (default: {DEFAULT_DECODER_REPO})")
     p_img.add_argument("--seed", type=int, default=42, help="Random seed for reproducibility (default: 42)")
+    add_loop_lora_args(p_img)
 
     return p
 

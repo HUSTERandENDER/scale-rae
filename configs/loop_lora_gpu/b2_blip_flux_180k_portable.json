@@ -1,0 +1,21 @@
+{
+  "model_path": "${SCALE_RAE_MODEL_PATH}",
+  "train_jsonl": "${SCALE_RAE_DATA_ROOT}/subsets/stage1_blip_flux_180198.jsonl",
+  "image_root": "${SCALE_RAE_DATA_ROOT}/images",
+  "output_dir": "${SCALE_RAE_OUTPUT_ROOT}/b2_blip_flux_180k",
+  "device": "cuda",
+  "dtype": "fp16",
+  "batch_size": 1,
+  "grad_accum_steps": 8,
+  "max_steps": 1000,
+  "lr": 0.0001,
+  "weight_decay": 0.0,
+  "save_steps": 500,
+  "log_steps": 10,
+  "loop_start": 8,
+  "loop_end": 11,
+  "loop_k": 2,
+  "lora_r": 8,
+  "lora_alpha": 16,
+  "lora_dropout": 0.05
+}

@@ -1,3 +1,5 @@
+import os
+
 import torch
 import torch.nn.functional as F
 from open_clip import create_model_from_pretrained 
@@ -60,6 +62,37 @@ def extract_res_interp(model_name):
     return base_model_name, res, interp
 
 
+def resolve_siglip_model_path(model_name):
+    env_path = os.environ.get("SCALE_RAE_SIGLIP_PATH")
+    if env_path and os.path.isdir(env_path):
+        return env_path
+
+    if model_name == "google/siglip2-so400m-patch14-224":
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+        local_path = os.path.join(repo_root, "checkpoints", "google_siglip2-so400m-patch14-224")
+        if os.path.isdir(local_path):
+            return local_path
+
+    return model_name
+
+
+def resolve_torch_dtype(dtype_name):
+    if isinstance(dtype_name, torch.dtype):
+        return dtype_name
+    if not dtype_name:
+        return None
+    dtype_name = str(dtype_name).replace("torch.", "").lower()
+    dtype_map = {
+        "float32": torch.float32,
+        "fp32": torch.float32,
+        "float16": torch.float16,
+        "fp16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "bf16": torch.bfloat16,
+    }
+    return dtype_map.get(dtype_name)
+
+
 class SiglipVisionTower(ClipVisionTower):
     def __init__(self, vision_tower_name, args, delay_load=False):
         super(ClipVisionTower, self).__init__(vision_tower_name, args, delay_load)
@@ -70,6 +103,9 @@ class SiglipVisionTower(ClipVisionTower):
         self._image_size = res if res is not None else 512
         self._interp_size = interp
         self.normalize_vision = getattr(args, 'normalize_vision', True)
+        self.torch_dtype = resolve_torch_dtype(
+            os.environ.get("SCALE_RAE_VISION_DTYPE", getattr(args, "torch_dtype", None))
+        )
         
 
 
@@ -90,9 +126,13 @@ class SiglipVisionTower(ClipVisionTower):
     def load_model(self, device_map=None):
         self.vision_model = "siglip"
 
-        vision_tower = AutoModel.from_pretrained(self.vision_tower_name)
+        vision_tower_path = resolve_siglip_model_path(self.vision_tower_name)
+        load_kwargs = {"low_cpu_mem_usage": True}
+        if self.torch_dtype is not None:
+            load_kwargs["torch_dtype"] = self.torch_dtype
+        vision_tower = AutoModel.from_pretrained(vision_tower_path, **load_kwargs)
         self.vision_tower = vision_tower.vision_model
-        self.image_processor = SiglipImageProcessor.from_pretrained(self.vision_tower_name)
+        self.image_processor = SiglipImageProcessor.from_pretrained(vision_tower_path)
 
         self.image_processor.crop_size = {
             'height': self._image_size,

@@ -28,7 +28,7 @@ from scale_rae.model.language_model.scale_rae_qwen2 import ScaleRAEQwenForCausal
 def load_pretrained_model(model_path, model_base=None, model_name="", 
                           load_8bit=False, load_4bit=False, 
                           device_map="auto", device="cuda", 
-                          use_flash_attn=False, **kwargs):
+                          use_flash_attn=False, skip_vision_tower_load=False, **kwargs):
     """
     Load pretrained Scale-RAE model.
     
@@ -76,20 +76,19 @@ def load_pretrained_model(model_path, model_base=None, model_name="",
     logger.info(f'Loading Scale-RAE model from {model_path}')
     tokenizer = AutoTokenizer.from_pretrained(model_path, use_fast=False)
     
-    # Remove torch_dtype for compatibility with Scale-RAE
-    if 'torch_dtype' in kwargs:
-        kwargs['torch_dtype'] = None
-    
     model = ScaleRAEQwenForCausalLM.from_pretrained(
         model_path,
         **kwargs
     )
 
-    # Load vision towers for multimodal processing
+    # Load vision towers for multimodal processing.
     vision_tower_aux_list = model.get_vision_tower_aux_list()
-    for vision_tower_aux in vision_tower_aux_list:
-        vision_tower_aux.load_model()
-    image_processor = [vision_tower_aux.image_processor for vision_tower_aux in vision_tower_aux_list]
+    if skip_vision_tower_load:
+        image_processor = []
+    else:
+        for vision_tower_aux in vision_tower_aux_list:
+            vision_tower_aux.load_model()
+        image_processor = [vision_tower_aux.image_processor for vision_tower_aux in vision_tower_aux_list]
 
     # Get context length from model config
     if hasattr(model.config, "max_sequence_length"):

@@ -528,6 +528,33 @@ class LightningDiT(nn.Module):
         imgs = x.reshape(shape=(x.shape[0], c, h * p, h * p))
         return imgs
 
+    def _loop_settings(self):
+        enabled = bool(getattr(self, "loop_lora_enabled", False))
+        loop_k = int(getattr(self, "loop_lora_k", 1))
+        loop_start = int(getattr(self, "loop_lora_start", -1))
+        loop_end = int(getattr(self, "loop_lora_end", -1))
+        if not enabled or loop_k <= 1 or loop_start < 0 or loop_end < loop_start:
+            return False, 1, -1, -1
+        return True, loop_k, loop_start, loop_end
+
+    def _apply_dit_blocks(self, hidden, cond, blocks, start_index: int, rope):
+        enabled, loop_k, loop_start, loop_end = self._loop_settings()
+        i = 0
+        while i < len(blocks):
+            global_idx = start_index + i
+            if enabled and global_idx == loop_start:
+                end_local = min(loop_end - start_index, len(blocks) - 1)
+                if end_local >= i:
+                    loop_blocks = blocks[i:end_local + 1]
+                    for _ in range(loop_k):
+                        for block in loop_blocks:
+                            hidden = block(hidden, cond, feat_rope=rope)
+                    i = end_local + 1
+                    continue
+            hidden = blocks[i](hidden, cond, feat_rope=rope)
+            i += 1
+        return hidden
+
     def forward(self, x, t=None, y=None):
         """
         Forward pass of LightningDiT.
@@ -563,17 +590,14 @@ class LightningDiT(nn.Module):
             # use DDT forward
             encoder_blocks = self.dit_blocks[:self.DDT_encoder_depth]
             decoder_blocks = self.dit_blocks[self.DDT_encoder_depth:]
-            for block in encoder_blocks:
-                s = block(s, c, feat_rope=self.feat_rope)
+            s = self._apply_dit_blocks(s, c, encoder_blocks, 0, self.feat_rope)
             if self.cond_silu:
                 s = nn.functional.silu(s)
             x = self.s_embedder(x) # no need for additional pos embed
-            for block in decoder_blocks:
-                x = block(x, s, feat_rope=self.feat_rope)          
+            x = self._apply_dit_blocks(x, s, decoder_blocks, self.DDT_encoder_depth, self.feat_rope)
             x = self.final_layer(x, s)  
         else:
-            for block in self.dit_blocks:
-                s = block(s, c, feat_rope=self.feat_rope)
+            s = self._apply_dit_blocks(s, c, self.dit_blocks, 0, self.feat_rope)
             x = s 
             # if os.getenv("SCALE_RAE_LAUNCHER", "") == "TORCHXLA_SPMD":
             #     xs.mark_sharding(x, xs.get_global_mesh(), ("fsdp", None, None))
@@ -943,6 +967,33 @@ class LightningDDT(nn.Module):
         imgs = x.reshape(shape=(x.shape[0], c, h * p, h * p))
         return imgs
 
+    def _loop_settings(self):
+        enabled = bool(getattr(self, "loop_lora_enabled", False))
+        loop_k = int(getattr(self, "loop_lora_k", 1))
+        loop_start = int(getattr(self, "loop_lora_start", -1))
+        loop_end = int(getattr(self, "loop_lora_end", -1))
+        if not enabled or loop_k <= 1 or loop_start < 0 or loop_end < loop_start:
+            return False, 1, -1, -1
+        return True, loop_k, loop_start, loop_end
+
+    def _apply_dit_blocks(self, hidden, cond, blocks, start_index: int, rope):
+        enabled, loop_k, loop_start, loop_end = self._loop_settings()
+        i = 0
+        while i < len(blocks):
+            global_idx = start_index + i
+            if enabled and global_idx == loop_start:
+                end_local = min(loop_end - start_index, len(blocks) - 1)
+                if end_local >= i:
+                    loop_blocks = blocks[i:end_local + 1]
+                    for _ in range(loop_k):
+                        for block in loop_blocks:
+                            hidden = block(hidden, cond, feat_rope=rope)
+                    i = end_local + 1
+                    continue
+            hidden = blocks[i](hidden, cond, feat_rope=rope)
+            i += 1
+        return hidden
+
     def forward(self, x, t=None, y=None):
         """
         Forward pass of LightningDiT.
@@ -973,14 +1024,12 @@ class LightningDDT(nn.Module):
         #     xs.mark_sharding(c, xs.get_global_mesh(), ("fsdp", None, None))
         encoder_blocks = self.dit_blocks[:self.encoder_depth]
         decoder_blocks = self.dit_blocks[self.encoder_depth:]
-        for block in encoder_blocks:
-            s = block(s, c, feat_rope=self.enc_rope)
+        s = self._apply_dit_blocks(s, c, encoder_blocks, 0, self.enc_rope)
         if self.cond_silu:
             s = nn.functional.silu(s)
         s = self.s_projector(s)
         x = self.s_embedder(x)
-        for block in decoder_blocks:
-            x = block(x, s, feat_rope=self.dec_rope)          
+        x = self._apply_dit_blocks(x, s, decoder_blocks, self.encoder_depth, self.dec_rope)
         x = self.final_layer(x, s)  
         
         x = self.unpatchify(x)                   # (N, out_channels, H, W)

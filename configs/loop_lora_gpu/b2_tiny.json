@@ -1,0 +1,21 @@
+{
+  "model_path": "nyu-visionx/Scale-RAE-Qwen1.5B_DiT2.4B",
+  "train_jsonl": "data/subsets/train_tiny.jsonl",
+  "image_root": "data/images",
+  "output_dir": "outputs/loop_lora_b2_tiny",
+  "prompt_key": "prompt",
+  "image_key": "image",
+  "assistant_prefix": "Here you go:\n",
+  "batch_size": 1,
+  "max_steps": 100,
+  "lr": 0.0001,
+  "grad_accum_steps": 1,
+  "save_steps": 50,
+  "log_steps": 10,
+  "loop_start": 8,
+  "loop_end": 11,
+  "loop_k": 2,
+  "lora_r": 8,
+  "lora_alpha": 16,
+  "lora_dropout": 0.05
+}

@@ -5,6 +5,11 @@ checkpoints/
 ckpt/
 ckpt_gcs/
 decoder/
+data/
+benchmarks/
+.hf_cache/
+.modelscope/
+outputs/
 mmprojector_and_visionhead.pth
 *.code-workspace
 
